@@ -1,0 +1,732 @@
+---
+title: "Stock Analysis"
+output:
+  word_document: default
+  html_document: default
+---
+
+
+```{r}
+# Load required libraries
+library(tidyverse)
+library(corrplot)
+library(gridExtra)
+library(scales)
+library(moments)
+library(car)
+library(lmtest)
+library(zoo)
+library(seedhash)
+
+# Set reproducible seed
+gen <- SeedHashGenerator$new("Siddhesh")
+seeds <- gen$generate_seeds(5)
+set.seed(seeds[2])
+```
+
+```{r}
+cat("PHASE 1: DATA LOADING AND PREPARATION\n")
+cat("-----------------------------------------------------------------\n")
+
+# Load stock data
+stock_data <- read_csv("data/yahoo_stock.csv", show_col_types = FALSE)
+
+cat("\nDataset Structure:\n")
+str(stock_data)
+
+cat("\nFirst few rows:\n")
+print(head(stock_data))
+
+cat("\nMissing values by column:\n")
+print(colSums(is.na(stock_data)))
+```
+
+```{r}
+cat("\n\nPHASE 2: DESCRIPTIVE STATISTICS\n")
+cat("-----------------------------------------------------------------\n")
+
+stock_data <- stock_data %>%
+  mutate(Date = as.Date(Date))
+
+stock_data <- stock_data %>%
+  arrange(Date)
+
+# Calculate daily returns
+stock_data <- stock_data %>%
+  mutate(
+    Daily_Return = (Close - lag(Close)) / lag(Close),
+    Log_Return = log(Close / lag(Close)),
+    Price_Change = Close - lag(Close)
+  )
+
+# Remove first row with NA returns
+stock_returns <- stock_data %>%
+  filter(!is.na(Daily_Return))
+
+cat("\nMeasures of Central Tendency (Daily Returns):\n")
+cat("Mean:", mean(stock_returns$Daily_Return, na.rm = TRUE), "\n")
+cat("Median:", median(stock_returns$Daily_Return, na.rm = TRUE), "\n")
+cat("Mode approximation:", names(sort(table(round(stock_returns$Daily_Return, 4)), decreasing = TRUE))[1], "\n")
+
+cat("\nMeasures of Dispersion:\n")
+cat("Standard Deviation:", sd(stock_returns$Daily_Return, na.rm = TRUE), "\n")
+cat("Variance:", var(stock_returns$Daily_Return, na.rm = TRUE), "\n")
+cat("Range:", range(stock_returns$Daily_Return, na.rm = TRUE), "\n")
+cat("IQR:", IQR(stock_returns$Daily_Return, na.rm = TRUE), "\n")
+
+cat("\nDistribution Statistics:\n")
+cat("Skewness:", skewness(stock_returns$Daily_Return, na.rm = TRUE), "\n")
+cat("Kurtosis:", kurtosis(stock_returns$Daily_Return, na.rm = TRUE), "\n")
+
+cat("\nFive-number summary:\n")
+print(fivenum(stock_returns$Daily_Return))
+
+summary_stats <- stock_returns %>%
+  summarize(
+    N = n(),
+    Mean_Return = mean(Daily_Return, na.rm = TRUE),
+    Median_Return = median(Daily_Return, na.rm = TRUE),
+    SD_Return = sd(Daily_Return, na.rm = TRUE),
+    Min_Return = min(Daily_Return, na.rm = TRUE),
+    Max_Return = max(Daily_Return, na.rm = TRUE),
+    Q1 = quantile(Daily_Return, 0.25, na.rm = TRUE),
+    Q3 = quantile(Daily_Return, 0.75, na.rm = TRUE),
+    Skewness = skewness(Daily_Return, na.rm = TRUE),
+    Kurtosis = kurtosis(Daily_Return, na.rm = TRUE),
+    Volatility_Annual = SD_Return * sqrt(252)
+  )
+
+cat("\nComprehensive Summary Statistics:\n")
+print(summary_stats)
+write_csv(summary_stats, "output/summary_statistics.csv")
+```
+
+```{r}
+cat("\n\nPHASE 3: DATA VISUALIZATION\n")
+cat("-----------------------------------------------------------------\n")
+
+# 1. Time Series Plot of Stock Prices (Line Graph)
+price_plot <- ggplot(stock_data, aes(x = Date, y = Close)) +
+  geom_line(color = "steelblue", size = 0.8) +
+  labs(
+    title = "S&P 500 Historical Closing Prices (2015-2020)",
+    subtitle = "Time Series Analysis",
+    x = "Date",
+    y = "Closing Price ($)"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5, face = "bold"),
+        plot.subtitle = element_text(hjust = 0.5))
+
+print(price_plot)
+ggsave("output/01_price_timeseries.png", width = 12, height = 6, dpi = 300)
+
+# 2. Histogram of Daily Returns
+histogram_returns <- ggplot(stock_returns, aes(x = Daily_Return)) +
+  geom_histogram(bins = 50, fill = "steelblue", color = "black", alpha = 0.7) +
+  geom_vline(xintercept = mean(stock_returns$Daily_Return, na.rm = TRUE), 
+             color = "red", linetype = "dashed", size = 1) +
+  labs(
+    title = "Distribution of Daily Returns",
+    subtitle = "Histogram with Mean Line",
+    x = "Daily Return",
+    y = "Frequency"
+  ) +
+  scale_x_continuous(labels = percent_format()) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5, face = "bold"))
+
+print(histogram_returns)
+ggsave("output/02_returns_histogram.png", width = 10, height = 6, dpi = 300)
+
+# 3. Boxplot of Returns
+boxplot_returns <- ggplot(stock_returns, aes(y = Daily_Return)) +
+  geom_boxplot(fill = "lightblue", outlier.color = "red", outlier.size = 2) +
+  labs(
+    title = "Boxplot of Daily Returns",
+    subtitle = "Showing Outliers and Quartiles",
+    y = "Daily Return"
+  ) +
+  scale_y_continuous(labels = percent_format()) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5, face = "bold"))
+
+print(boxplot_returns)
+ggsave("output/03_returns_boxplot.png", width = 6, height = 8, dpi = 300)
+
+# 4. Bar Chart - Monthly Average Returns
+monthly_returns <- stock_returns %>%
+  mutate(YearMonth = format(Date, "%Y-%m")) %>%
+  group_by(YearMonth) %>%
+  summarize(Avg_Return = mean(Daily_Return, na.rm = TRUE), .groups = 'drop') %>%
+  mutate(Positive = Avg_Return > 0)
+
+bar_chart <- ggplot(monthly_returns, aes(x = YearMonth, y = Avg_Return, fill = Positive)) +
+  geom_col() +
+  scale_fill_manual(values = c("red", "green"), labels = c("Negative", "Positive")) +
+  labs(
+    title = "Average Monthly Returns",
+    subtitle = "Bar Chart Visualization",
+    x = "Year-Month",
+    y = "Average Daily Return",
+    fill = "Return Type"
+  ) +
+  scale_y_continuous(labels = percent_format()) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 90, hjust = 1, size = 6),
+        plot.title = element_text(hjust = 0.5, face = "bold"))
+
+print(bar_chart)
+ggsave("output/04_monthly_returns_barchart.png", width = 14, height = 6, dpi = 300)
+```
+
+```{r}
+cat("\n\nPHASE 4: DATA SCREENING\n")
+cat("-----------------------------------------------------------------\n")
+
+# 4.1 Accuracy and Error Check
+cat("\nChecking for data accuracy:\n")
+cat("Total observations:", nrow(stock_data), "\n")
+cat("Complete cases:", sum(complete.cases(stock_returns)), "\n")
+cat("Missing values in returns:", sum(is.na(stock_returns$Daily_Return)), "\n")
+
+# 4.2 Missing Values Analysis
+missing_summary <- stock_returns %>%
+  summarize_all(~sum(is.na(.)))
+
+cat("\nMissing values by variable:\n")
+print(missing_summary)
+
+# 4.3 Outlier Detection
+cat("\nOutlier Detection (Daily Returns):\n")
+
+# IQR method
+Q1 <- quantile(stock_returns$Daily_Return, 0.25, na.rm = TRUE)
+Q3 <- quantile(stock_returns$Daily_Return, 0.75, na.rm = TRUE)
+IQR_val <- Q3 - Q1
+lower_bound <- Q1 - 1.5 * IQR_val
+upper_bound <- Q3 + 1.5 * IQR_val
+
+outliers <- stock_returns %>%
+  filter(Daily_Return < lower_bound | Daily_Return > upper_bound)
+
+cat("Number of outliers (IQR method):", nrow(outliers), "\n")
+cat("Percentage of outliers:", round(nrow(outliers)/nrow(stock_returns)*100, 2), "%\n")
+
+# Display extreme outliers
+cat("\nTop 5 Positive Returns (Potential Outliers):\n")
+print(stock_returns %>% arrange(desc(Daily_Return)) %>% select(Date, Close, Daily_Return) %>% head(5))
+
+cat("\nTop 5 Negative Returns (Potential Outliers):\n")
+print(stock_returns %>% arrange(Daily_Return) %>% select(Date, Close, Daily_Return) %>% head(5))
+
+# 4.4 Data Screening Assumptions
+
+# Normality Test
+cat("\n\nTesting Statistical Assumptions:\n")
+cat("-----------------------------------------------------------------\n")
+cat("\n1. NORMALITY TEST:\n")
+
+# Shapiro-Wilk test (sample of 5000 if dataset is large)
+if(nrow(stock_returns) > 5000) {
+  sample_returns <- sample(stock_returns$Daily_Return, 5000)
+  shapiro_test <- shapiro.test(sample_returns)
+} else {
+  shapiro_test <- shapiro.test(stock_returns$Daily_Return)
+}
+
+cat("Shapiro-Wilk Test:\n")
+cat("W =", shapiro_test$statistic, ", p-value =", shapiro_test$p.value, "\n")
+if(shapiro_test$p.value < 0.05) {
+  cat("Conclusion: Returns are NOT normally distributed (p < 0.05)\n")
+} else {
+  cat("Conclusion: Returns are normally distributed (p >= 0.05)\n")
+}
+
+# Q-Q Plot
+qqplot_normal <- ggplot(stock_returns, aes(sample = Daily_Return)) +
+  stat_qq() +
+  stat_qq_line(color = "red") +
+  labs(
+    title = "Q-Q Plot for Normality Assessment",
+    subtitle = "Testing Normal Distribution Assumption",
+    x = "Theoretical Quantiles",
+    y = "Sample Quantiles"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5, face = "bold"))
+
+print(qqplot_normal)
+ggsave("output/05_qq_plot_normality.png", width = 8, height = 6, dpi = 300)
+
+# Linearity (for regression later)
+cat("\n2. LINEARITY TEST:\n")
+stock_returns <- stock_returns %>%
+  mutate(
+    Return_Lag1 = lag(Daily_Return, 1),
+    Return_Lag2 = lag(Daily_Return, 2)
+  )
+
+linearity_plot <- ggplot(stock_returns %>% filter(!is.na(Return_Lag1)), 
+                          aes(x = Return_Lag1, y = Daily_Return)) +
+  geom_point(alpha = 0.3) +
+  geom_smooth(method = "lm", color = "red", se = TRUE) +
+  geom_smooth(method = "loess", color = "blue", se = FALSE) +
+  labs(
+    title = "Linearity Test: Current Return vs Lagged Return",
+    subtitle = "Red = Linear, Blue = LOESS",
+    x = "Return(t-1)",
+    y = "Return(t)"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5, face = "bold"))
+
+print(linearity_plot)
+ggsave("output/06_linearity_test.png", width = 8, height = 6, dpi = 300)
+
+# Homogeneity and Homoscedasticity
+cat("\n3. HOMOSCEDASTICITY TEST:\n")
+cat("(Will be tested formally in regression section)\n")
+```
+
+
+```{r}
+cat("\n\nPHASE 5: CORRELATION ANALYSIS\n")
+cat("-----------------------------------------------------------------\n")
+
+# Create correlation matrix for key variables
+correlation_vars <- stock_returns %>%
+  select(Daily_Return, Log_Return, Volume, Close) %>%
+  drop_na()
+
+# Calculate correlation matrix
+cor_matrix <- cor(correlation_vars)
+
+cat("\nCorrelation Matrix:\n")
+print(round(cor_matrix, 3))
+
+# Visualize correlation heatmap
+png("output/07_correlation_heatmap.png", width = 800, height = 800, res = 120)
+corrplot(cor_matrix,
+         method = "color",
+         type = "upper",
+         addCoef.col = "black",
+         number.cex = 0.8,
+         tl.col = "black",
+         tl.srt = 45,
+         title = "Correlation Matrix: Stock Returns and Variables",
+         mar = c(0,0,2,0))
+dev.off()
+
+# Specific correlation tests
+cat("\n\nCorrelation Tests:\n")
+
+# 1. Pearson correlation (assumes normality)
+cor_test_pearson <- cor.test(stock_returns$Daily_Return, 
+                               stock_returns$Return_Lag1, 
+                               method = "pearson")
+cat("\n1. Pearson Correlation (Return vs Return_Lag1):\n")
+cat("r =", cor_test_pearson$estimate, ", p-value =", cor_test_pearson$p.value, "\n")
+
+# 2. Spearman correlation (non-parametric)
+cor_test_spearman <- cor.test(stock_returns$Daily_Return, 
+                                stock_returns$Return_Lag1, 
+                                method = "spearman")
+cat("\n2. Spearman Correlation (Return vs Return_Lag1):\n")
+cat("rho =", cor_test_spearman$estimate, ", p-value =", cor_test_spearman$p.value, "\n")
+
+# 3. Kendall correlation
+cor_test_kendall <- cor.test(stock_returns$Daily_Return, 
+                               stock_returns$Return_Lag1, 
+                               method = "kendall")
+cat("\n3. Kendall Correlation (Return vs Return_Lag1):\n")
+cat("tau =", cor_test_kendall$estimate, ", p-value =", cor_test_kendall$p.value, "\n")
+```
+```{r}
+cat("\n\nPHASE 6: LINEAR REGRESSION ANALYSIS\n")
+cat("-----------------------------------------------------------------\n")
+
+# Model 1: AR(1) - Simple autoregressive model
+cat("\nModel 1: AR(1) Regression\n")
+cat("Equation: Return(t) = α + β1*Return(t-1) + ε\n\n")
+
+model_ar1 <- lm(Daily_Return ~ Return_Lag1, data = stock_returns)
+cat("Model Summary:\n")
+print(summary(model_ar1))
+
+# Model 2: AR(2,5) - Multiple lag regression
+cat("\n\nModel 2: AR(2,5) Regression\n")
+cat("Equation: Return(t) = α + β1*Return(t-1) + β2*Return(t-2) + β5*Return(t-5) + ε\n\n")
+
+stock_returns <- stock_returns %>%
+  mutate(
+    Return_Lag5 = lag(Daily_Return, 5)
+  )
+
+model_ar25 <- lm(Daily_Return ~ Return_Lag1 + Return_Lag2 + Return_Lag5, 
+                 data = stock_returns)
+cat("Model Summary:\n")
+print(summary(model_ar25))
+
+# Model 3: Multiple regression with volume
+cat("\n\nModel 3: Multiple Regression with Volume\n")
+cat("Equation: Return(t) = α + β1*Return(t-1) + β2*Volume + ε\n\n")
+
+stock_returns <- stock_returns %>%
+  mutate(Volume_Std = scale(Volume)[,1])
+
+model_multi <- lm(Daily_Return ~ Return_Lag1 + Volume_Std, data = stock_returns)
+cat("Model Summary:\n")
+print(summary(model_multi))
+
+cat("\n\nREGRESSION DIAGNOSTICS (Model 1):\n")
+cat("-----------------------------------------------------------------\n")
+
+# 1. Residual plots
+png("output/08_regression_diagnostics.png", width = 1200, height = 1000, res = 120)
+par(mfrow = c(2, 2))
+plot(model_ar1)
+dev.off()
+
+# 2. Homoscedasticity test (Breusch-Pagan)
+bp_test <- bptest(model_ar1)
+cat("\nBreusch-Pagan Test for Homoscedasticity:\n")
+cat("BP =", bp_test$statistic, ", p-value =", bp_test$p.value, "\n")
+if(bp_test$p.value < 0.05) {
+  cat("Conclusion: Heteroscedasticity detected (p < 0.05)\n")
+} else {
+  cat("Conclusion: Homoscedasticity assumption met (p >= 0.05)\n")
+}
+
+# 3. Multicollinearity (VIF) for multiple regression
+cat("\n\nVariance Inflation Factor (VIF) - Model 3:\n")
+vif_values <- vif(model_multi)
+print(vif_values)
+cat("(VIF > 10 indicates severe multicollinearity)\n")
+
+cat("\n\nMODEL COMPARISON:\n")
+cat("-----------------------------------------------------------------\n")
+
+# AIC comparison
+aic_comparison <- data.frame(
+  Model = c("AR(1)", "AR(2,5)", "Multiple with Volume"),
+  AIC = c(AIC(model_ar1), AIC(model_ar25), AIC(model_multi)),
+  BIC = c(BIC(model_ar1), BIC(model_ar25), BIC(model_multi)),
+  R_Squared = c(summary(model_ar1)$r.squared,
+                summary(model_ar25)$r.squared,
+                summary(model_multi)$r.squared),
+  Adj_R_Squared = c(summary(model_ar1)$adj.r.squared,
+                    summary(model_ar25)$adj.r.squared,
+                    summary(model_multi)$adj.r.squared)
+)
+
+print(aic_comparison)
+write_csv(aic_comparison, "output/model_comparison.csv")
+
+cat("\nBest model by AIC:", aic_comparison$Model[which.min(aic_comparison$AIC)], "\n")
+```
+
+```{r}
+cat("\n\nPHASE 7: MEDIATION AND MODERATION ANALYSIS\n")
+cat("-----------------------------------------------------------------\n")
+
+# Create variables for mediation/moderation examples
+stock_returns <- stock_returns %>%
+  mutate(
+    Volume_Change = (Volume - lag(Volume)) / lag(Volume),
+    Price_Volatility = abs(Daily_Return),
+    High_Volume = ifelse(Volume > median(Volume, na.rm = TRUE), 1, 0)
+  )
+
+cat("\nMEDIATION ANALYSIS:\n")
+cat("Testing if Volume_Change mediates Return_Lag1 -> Daily_Return\n\n")
+
+med_model_c <- lm(Daily_Return ~ Return_Lag1, data = stock_returns)
+cat("Step 1 - Total Effect (c path):\n")
+print(summary(med_model_c)$coefficients)
+
+med_model_a <- lm(Volume_Change ~ Return_Lag1, data = stock_returns)
+cat("\nStep 2 - IV -> Mediator (a path):\n")
+print(summary(med_model_a)$coefficients)
+
+med_model_b <- lm(Daily_Return ~ Return_Lag1 + Volume_Change, data = stock_returns)
+cat("\nStep 3 - Direct and Indirect Effects (b and c' paths):\n")
+print(summary(med_model_b)$coefficients)
+
+indirect_effect <- coef(med_model_a)[2] * coef(med_model_b)[3]
+cat("\nIndirect Effect (a*b):", indirect_effect, "\n")
+cat("Direct Effect (c'):", coef(med_model_b)[2], "\n")
+cat("Total Effect (c):", coef(med_model_c)[2], "\n")
+
+
+cat("\n\nMODERATION ANALYSIS:\n")
+cat("Testing if High_Volume moderates Return_Lag1 -> Daily_Return\n\n")
+
+stock_returns <- stock_returns %>%
+  mutate(Interaction_Term = Return_Lag1 * High_Volume)
+
+mod_model <- lm(Daily_Return ~ Return_Lag1 + High_Volume + Interaction_Term, 
+                data = stock_returns)
+cat("Moderation Model Results:\n")
+print(summary(mod_model))
+
+mod_plot <- stock_returns %>%
+  filter(!is.na(Return_Lag1) & !is.na(High_Volume)) %>%
+  ggplot(aes(x = Return_Lag1, y = Daily_Return, color = factor(High_Volume))) +
+  geom_point(alpha = 0.3) +
+  geom_smooth(method = "lm", se = TRUE) +
+  scale_color_manual(values = c("blue", "red"), 
+                     labels = c("Low Volume", "High Volume")) +
+  labs(
+    title = "Moderation Effect: Volume on Return Relationship",
+    subtitle = "Interaction between Lagged Return and Volume Level",
+    x = "Return(t-1)",
+    y = "Return(t)",
+    color = "Volume Level"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5, face = "bold"))
+
+print(mod_plot)
+ggsave("output/09_moderation_analysis.png", width = 10, height = 6, dpi = 300)
+```
+
+```{r}
+cat("\n\nPHASE 8: T-TEST ANALYSIS\n")
+cat("-----------------------------------------------------------------\n")
+
+# Split data into two periods: Pre-2018 and Post-2018
+stock_returns <- stock_returns %>%
+  mutate(Period = ifelse(Date < as.Date("2018-01-01"), "Pre-2018", "Post-2018"))
+
+group_stats <- stock_returns %>%
+  group_by(Period) %>%
+  summarize(
+    N = n(),
+    Mean = mean(Daily_Return, na.rm = TRUE),
+    SD = sd(Daily_Return, na.rm = TRUE),
+    SE = SD / sqrt(N),
+    Median = median(Daily_Return, na.rm = TRUE),
+    .groups = 'drop'
+  )
+
+cat("\nDescriptive Statistics by Period:\n")
+print(group_stats)
+
+# 1. INDEPENDENT T-TEST
+cat("\n\n1. INDEPENDENT SAMPLES T-TEST:\n")
+cat("Comparing returns: Pre-2018 vs Post-2018\n\n")
+
+# Test for equality of variances (Levene's test)
+levene_test <- leveneTest(Daily_Return ~ Period, data = stock_returns)
+cat("Levene's Test for Equality of Variances:\n")
+print(levene_test)
+
+if(levene_test$`Pr(>F)`[1] < 0.05) {
+  t_test_ind <- t.test(Daily_Return ~ Period, data = stock_returns, var.equal = FALSE)
+  cat("\nUsing Welch's t-test (unequal variances):\n")
+} else {
+  t_test_ind <- t.test(Daily_Return ~ Period, data = stock_returns, var.equal = TRUE)
+  cat("\nUsing Student's t-test (equal variances):\n")
+}
+
+print(t_test_ind)
+
+# Effect size (Cohen's d)
+pre_data <- stock_returns %>% filter(Period == "Pre-2018") %>% pull(Daily_Return)
+post_data <- stock_returns %>% filter(Period == "Post-2018") %>% pull(Daily_Return)
+
+cohens_d <- (mean(post_data, na.rm = TRUE) - mean(pre_data, na.rm = TRUE)) / 
+  sqrt((sd(pre_data, na.rm = TRUE)^2 + sd(post_data, na.rm = TRUE)^2) / 2)
+
+cat("\nCohen's d (Effect Size):", cohens_d, "\n")
+cat("Interpretation: ", 
+    ifelse(abs(cohens_d) < 0.2, "Small effect",
+           ifelse(abs(cohens_d) < 0.5, "Medium effect", "Large effect")), "\n")
+
+# 2. PAIRED T-TEST EXAMPLE
+cat("\n\n2. PAIRED SAMPLES T-TEST:\n")
+cat("Comparing consecutive returns (Return(t) vs Return(t-1))\n\n")
+
+paired_data <- stock_returns %>%
+  filter(!is.na(Daily_Return) & !is.na(Return_Lag1)) %>%
+  select(Daily_Return, Return_Lag1)
+
+t_test_paired <- t.test(paired_data$Daily_Return, 
+                        paired_data$Return_Lag1, 
+                        paired = TRUE)
+print(t_test_paired)
+
+# 3. ONE-SAMPLE T-TEST
+cat("\n\n3. ONE-SAMPLE T-TEST:\n")
+cat("Testing if mean return is significantly different from 0\n\n")
+
+t_test_one <- t.test(stock_returns$Daily_Return, mu = 0)
+print(t_test_one)
+
+ttest_plot <- ggplot(stock_returns, aes(x = Period, y = Daily_Return, fill = Period)) +
+  geom_boxplot(outlier.alpha = 0.3) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "red") +
+  stat_summary(fun = mean, geom = "point", shape = 23, size = 3, fill = "white") +
+  labs(
+    title = "Comparison of Returns: Pre-2018 vs Post-2018",
+    subtitle = "Independent Samples T-Test",
+    x = "Time Period",
+    y = "Daily Return"
+  ) +
+  scale_y_continuous(labels = percent_format()) +
+  theme_minimal() +
+  theme(legend.position = "none",
+        plot.title = element_text(hjust = 0.5, face = "bold"))
+
+print(ttest_plot)
+ggsave("output/10_ttest_comparison.png", width = 8, height = 6, dpi = 300)
+```
+
+
+```{r}
+cat("\n\nPHASE 9: ANOVA ANALYSIS\n")
+cat("-----------------------------------------------------------------\n")
+
+# Create groups for ANOVA (Quarters)
+stock_returns <- stock_returns %>%
+  mutate(
+    Year = format(Date, "%Y"),
+    Quarter = quarters(Date),
+    YearQuarter = paste(Year, Quarter, sep = "-")
+  )
+
+anova_data <- stock_returns %>%
+  filter(Year %in% c("2016", "2017", "2018", "2019"))
+
+quarter_stats <- anova_data %>%
+  group_by(Quarter) %>%
+  summarize(
+    N = n(),
+    Mean = mean(Daily_Return, na.rm = TRUE),
+    SD = sd(Daily_Return, na.rm = TRUE),
+    SE = SD / sqrt(N),
+    .groups = 'drop'
+  )
+
+cat("\nDescriptive Statistics by Quarter:\n")
+print(quarter_stats)
+
+cat("\n\nONE-WAY BETWEEN-SUBJECTS ANOVA:\n")
+cat("Research Question: Do average returns differ across quarters?\n\n")
+
+# Conduct ANOVA
+anova_model <- aov(Daily_Return ~ Quarter, data = anova_data)
+anova_summary <- summary(anova_model)
+print(anova_summary)
+
+# Effect size (Eta-squared)
+ss_total <- sum((anova_data$Daily_Return - mean(anova_data$Daily_Return, na.rm = TRUE))^2, na.rm = TRUE)
+ss_between <- anova_summary[[1]]$`Sum Sq`[1]
+eta_squared <- ss_between / ss_total
+
+cat("\nEffect Size (Eta-squared):", eta_squared, "\n")
+cat("Interpretation: ", 
+    ifelse(eta_squared < 0.01, "Small effect",
+           ifelse(eta_squared < 0.06, "Medium effect", "Large effect")), "\n")
+
+cat("\n\nANOVA ASSUMPTIONS:\n")
+
+# 1. Levene's test for homogeneity of variance
+levene_anova <- leveneTest(Daily_Return ~ Quarter, data = anova_data)
+cat("\n1. Levene's Test for Homogeneity of Variance:\n")
+print(levene_anova)
+
+# 2. Normality of residuals
+shapiro_anova <- shapiro.test(sample(residuals(anova_model), min(5000, length(residuals(anova_model)))))
+cat("\n2. Shapiro-Wilk Test for Normality of Residuals:\n")
+cat("W =", shapiro_anova$statistic, ", p-value =", shapiro_anova$p.value, "\n")
+
+cat("\n\nPOST-HOC ANALYSIS:\n")
+
+# Tukey HSD for pairwise comparisons
+tukey_test <- TukeyHSD(anova_model)
+cat("\nTukey's HSD Post-Hoc Test:\n")
+print(tukey_test)
+
+# Bonferroni correction
+pairwise_bonf <- pairwise.t.test(anova_data$Daily_Return, 
+                                  anova_data$Quarter, 
+                                  p.adjust.method = "bonferroni")
+cat("\nBonferroni Corrected Pairwise Comparisons:\n")
+print(pairwise_bonf)
+
+anova_plot <- ggplot(anova_data, aes(x = Quarter, y = Daily_Return, fill = Quarter)) +
+  geom_boxplot(outlier.alpha = 0.3) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "red") +
+  stat_summary(fun = mean, geom = "point", shape = 23, size = 3, fill = "white") +
+  labs(
+    title = "ANOVA: Comparison of Returns Across Quarters",
+    subtitle = "One-Way Between-Subjects Design",
+    x = "Quarter",
+    y = "Daily Return"
+  ) +
+  scale_y_continuous(labels = percent_format()) +
+  theme_minimal() +
+  theme(legend.position = "none",
+        plot.title = element_text(hjust = 0.5, face = "bold"))
+
+print(anova_plot)
+ggsave("output/11_anova_quarters.png", width = 10, height = 6, dpi = 300)
+
+png("output/12_tukey_posthoc.png", width = 800, height = 600, res = 120)
+plot(tukey_test, las = 1)
+dev.off()
+
+```
+
+```{r}
+cat("\n\n")
+cat("=================================================================\n")
+cat("COMPREHENSIVE ANALYSIS SUMMARY\n")
+cat("=================================================================\n\n")
+
+cat("1. DESCRIPTIVE STATISTICS:\n")
+cat("-----------------------------------------------------------------\n")
+print(summary_stats)
+
+cat("\n2. CORRELATION ANALYSIS:\n")
+cat("-----------------------------------------------------------------\n")
+cat("Pearson r (Return vs Lag1):", round(cor_test_pearson$estimate, 4), "\n")
+cat("p-value:", format(cor_test_pearson$p.value, scientific = TRUE), "\n")
+
+cat("\n3. REGRESSION ANALYSIS:\n")
+cat("-----------------------------------------------------------------\n")
+print(aic_comparison)
+
+cat("\n4. T-TEST RESULTS:\n")
+cat("-----------------------------------------------------------------\n")
+cat("Pre-2018 Mean Return:", round(group_stats$Mean[1]*100, 4), "%\n")
+cat("Post-2018 Mean Return:", round(group_stats$Mean[2]*100, 4), "%\n")
+cat("t-statistic:", round(t_test_ind$statistic, 4), "\n")
+cat("p-value:", format(t_test_ind$p.value, scientific = TRUE), "\n")
+cat("Cohen's d:", round(cohens_d, 4), "\n")
+
+cat("\n5. ANOVA RESULTS:\n")
+cat("-----------------------------------------------------------------\n")
+cat("F-statistic:", round(anova_summary[[1]]$`F value`[1], 4), "\n")
+cat("p-value:", format(anova_summary[[1]]$`Pr(>F)`[1], scientific = TRUE), "\n")
+cat("Eta-squared:", round(eta_squared, 4), "\n")
+
+cat("\n6. KEY FINDINGS:\n")
+cat("-----------------------------------------------------------------\n")
+cat("✓ Dataset contains", nrow(stock_data), "observations from", 
+    format(min(stock_data$Date), "%Y-%m-%d"), "to", 
+    format(max(stock_data$Date), "%Y-%m-%d"), "\n")
+cat("✓ Mean daily return:", round(summary_stats$Mean_Return*100, 4), "%\n")
+cat("✓ Annualized volatility:", round(summary_stats$Volatility_Annual*100, 2), "%\n")
+cat("✓ Outliers detected:", nrow(outliers), "observations\n")
+cat("✓ Returns are", ifelse(shapiro_test$p.value < 0.05, "NOT", ""), 
+    "normally distributed\n")
+cat("✓ Best regression model:", aic_comparison$Model[which.min(aic_comparison$AIC)], "\n")
+cat("✓ Significant difference between periods:", 
+    ifelse(t_test_ind$p.value < 0.05, "YES", "NO"), "\n")
+cat("✓ Significant quarterly differences:", 
+    ifelse(anova_summary[[1]]$`Pr(>F)`[1] < 0.05, "YES", "NO"), "\n")
+```
+
